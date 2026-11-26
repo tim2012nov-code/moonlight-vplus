@@ -998,6 +998,27 @@ class NvHTTP(
         return getXmlString(xmlStr, "bitrate", true) != "0"
     }
 
+    /**
+     * Sunshine-fork runtime FPS change: GET /stream/settings?type=1&value=<fps>.
+     * type=1 is video::dynamic_param_type_e::FPS. The host replies <root success="1"> on success
+     * and a 404 error if no running session matches clientname.
+     */
+    fun setFps(fps: Int): Boolean = try {
+        val url = getHttpsUrl(true).newBuilder()
+            .addPathSegments("stream/settings")
+            .addQueryParameter("type", "1")
+            .addQueryParameter("value", fps.toString())
+            .addQueryParameter("uniqueid", uniqueId)
+            .addQueryParameter("clientname", clientName ?: "")
+            .addQueryParameter("uuid", UUID.randomUUID().toString())
+            .build()
+        httpClientLongConnectTimeout.newCall(Request.Builder().url(url).get().build())
+            .execute()
+            .use { resp ->
+                resp.isSuccessful && getXmlString(resp.body.string(), "success", true) != "0"
+            }
+    } catch (e: Exception) { false }
+
     // ---------------------------------------------------------------------------
     // 智能码率 (ABR) — Sunshine 扩展 API
     // ---------------------------------------------------------------------------

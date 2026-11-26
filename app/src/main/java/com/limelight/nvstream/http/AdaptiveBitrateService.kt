@@ -55,6 +55,14 @@ class AdaptiveBitrateService(
     private var lastAdjustWallClock = 0L
     private var lastDirection = DIR_NONE
 
+    // FPS 阶梯：码率贴底仍丢包 -> 降到 FPS_FLOOR；稳定后恢复。baseFps<=FPS_FLOOR 时关闭。
+    @Volatile var baseFps: Int = 0
+    @Volatile var currentFps: Int = 0
+        private set
+    private var floorTicks = 0
+    private var calmTicks = 0
+    private var fpsHoldTicks = 0
+
     // 服务端启用重试
     private var serverEnableRetries = 0
     private var serverRetryTickCounter = 0
@@ -158,6 +166,10 @@ class AdaptiveBitrateService(
         lastDirection = DIR_NONE
         serverEnableRetries = 0
         serverRetryTickCounter = 0
+        floorTicks = 0
+        calmTicks = 0
+        fpsHoldTicks = 0
+        currentFps = baseFps
     }
 
     private fun tick() {
@@ -183,6 +195,47 @@ class AdaptiveBitrateService(
             tickServer(http, stats)
         } else {
             tickLocal(stats)
+        }
+        tickFps(http, stats)
+    }
+
+    /**
+     * Second stage after bitrate: when bitrate has been pinned at its floor and packets are still
+     * being lost, drop FPS to FPS_FLOOR (never below). Restore the base FPS after a calm period
+     * with bitrate headroom. Hold-off prevents flapping.
+     */
+    private fun tickFps(http: NvHTTP, stats: AbrStats) {
+        if (baseFps <= FPS_FLOOR) return
+        if (currentFps == 0) currentFps = baseFps
+        if (fpsHoldTicks > 0) { fpsHoldTicks--; return }
+
+        val atFloor = currentBitrate <= (minBitrate * FLOOR_MARGIN).toInt()
+        val lossy = stats.packetLoss > 0.5f
+
+        if (currentFps > FPS_FLOOR) {
+            floorTicks = if (atFloor && lossy) floorTicks + 1 else 0
+            if (floorTicks >= FPS_DROP_TICKS) {
+                floorTicks = 0
+                applyFps(http, FPS_FLOOR, "bitrate floor + loss=%.1f%%".format(stats.packetLoss))
+            }
+        } else {
+            val headroom = currentBitrate >= (minBitrate * RECOVER_HEADROOM).toInt()
+            calmTicks = if (headroom && stats.packetLoss < 0.3f) calmTicks + 1 else 0
+            if (calmTicks >= FPS_RECOVER_TICKS) {
+                calmTicks = 0
+                applyFps(http, baseFps, "stable with headroom")
+            }
+        }
+    }
+
+    private fun applyFps(http: NvHTTP, fps: Int, reason: String) {
+        val ok = try { http.setFps(fps) } catch (e: Exception) { false }
+        fpsHoldTicks = FPS_HOLD_TICKS
+        if (ok) {
+            LimeLog.info("[ABR][fps] ${currentFps}fps -> ${fps}fps ($reason)")
+            currentFps = fps
+        } else {
+            LimeLog.warning("[ABR][fps] setFps($fps) failed")
         }
     }
 
@@ -291,6 +344,14 @@ class AdaptiveBitrateService(
         }
 
         private const val START_DELAY_SECONDS = 3L
+
+        // FPS stage tuning (1 tick = 1 second)
+        const val FPS_FLOOR = 40
+        private const val FLOOR_MARGIN = 1.15      // "at floor" = within 15% of min bitrate
+        private const val RECOVER_HEADROOM = 1.6   // need this much bitrate above min to go back up
+        private const val FPS_DROP_TICKS = 6
+        private const val FPS_RECOVER_TICKS = 20
+        private const val FPS_HOLD_TICKS = 10
         private const val SERVER_RETRY_INTERVAL_TICKS = 5
         private const val MAX_SERVER_ENABLE_RETRIES = 10
 

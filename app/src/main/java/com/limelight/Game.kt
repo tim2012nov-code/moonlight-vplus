@@ -2746,6 +2746,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
                 c.applyBitrateLocally(kbps)
             }
         )
+        service.baseFps = prefConfig.fps
         service.start(prefConfig.bitrate, prefConfig.abrMode)
         adaptiveBitrateService = service
     }
